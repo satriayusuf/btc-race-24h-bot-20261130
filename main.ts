@@ -36,6 +36,22 @@
 //
 // Deterministic: the bot is a pure function of the bars it is sent. It
 // reads no clock, no environment and no files, and uses no randomness.
+//
+// Why these numbers:
+// - The 8/60 pair: eight bars is short enough to catch a pop that lasts
+//   minutes, sixty bars is long enough that chop alone rarely drags the
+//   fast leg across it. Wider fast legs fired late on this window and
+//   missed the pop near bar 930 entirely in screening.
+// - The 120-bar regime line with a 20-bar slope: a turning point looks
+//   flat to a short slope window, so the short lag vetoed the very cross
+//   that mattered; twenty bars still refuses a genuinely falling regime
+//   while letting a fresh turn through.
+// - The 1.5% take-profit sits just above the round-trip cost plus the
+//   pop this window actually produced; the 0.8% stop is the mirror bound
+//   that keeps one bad entry near the cost of doing nothing.
+// - Thirty bars of cooldown is one losing trade per half hour at most,
+//   which is what keeps a sideways stretch from bleeding the account
+//   through repeated small exits.
 
 import { runBars, type BarsState, type Batch, type OrderInput } from './vendor/makefun-bars.ts';
 
@@ -73,11 +89,11 @@ let crossAge = 1e9;              // bars since EMA_FAST crossed above EMA_MID
 let belowMid = 0;                // consecutive closes under the trend line
 let crossDown = 0;               // consecutive bars of EMA_FAST under EMA_MID
 let inPosition = false;
-let awaitingFill = false;        // a buy was decided, its fill not yet seen
-let entryRef = 0;                // close at the entry decision
-let cooldownUntil = -1;          // scored-bar index before which no entry
+let fillPending = false;         // a buy went out and its fill has not shown yet
+let entryClose = 0;              // close of the bar that triggered the entry
+let noEntryBefore = -1;          // earliest scored-bar index that may open again
 let trades = 0;                  // our filled orders (not the harness's _flatten_)
-let guardDone = false;
+let guardFired = false;
 let orderSeq = 0;
 
 function reset(): void {
@@ -90,11 +106,11 @@ function reset(): void {
   belowMid = 0;
   crossDown = 0;
   inPosition = false;
-  awaitingFill = false;
-  entryRef = 0;
-  cooldownUntil = -1;
+  fillPending = false;
+  entryClose = 0;
+  noEntryBefore = -1;
   trades = 0;
-  guardDone = false;
+  guardFired = false;
   orderSeq = 0;
 }
 
@@ -132,9 +148,9 @@ function onBatch(state: BarsState, batch: Batch): OrderInput[] {
   }
   if (buyFilled) {
     inPosition = true;
-    awaitingFill = false;
+    fillPending = false;
   }
-  if (buyRejected) awaitingFill = false;
+  if (buyRejected) fillPending = false;
   if (sellFilled) {
     inPosition = false;
     belowMid = 0;
@@ -174,9 +190,9 @@ function onBatch(state: BarsState, batch: Batch): OrderInput[] {
   // --- exits -----------------------------------------------------------------
   if (inPosition) {
     let sell: OrderInput | null = null;
-    if (entryRef > 0 && close <= entryRef * (1 - STOP_LOSS)) {
+    if (entryClose > 0 && close <= entryClose * (1 - STOP_LOSS)) {
       sell = sellAllOrder(state); // hard stop: no delay
-    } else if (entryRef > 0 && close >= entryRef * (1 + TAKE_PROFIT)) {
+    } else if (entryClose > 0 && close >= entryClose * (1 + TAKE_PROFIT)) {
       sell = sellAllOrder(state); // take profit
     } else {
       // Trend exit, confirmed both ways: the fast EMA under the trend line
@@ -186,7 +202,7 @@ function onBatch(state: BarsState, batch: Batch): OrderInput[] {
       crossDown = gap < 0 ? crossDown + 1 : 0;
       if (crossDown >= CROSS_DOWN_CONFIRM || belowMid >= EXIT_CONFIRM) sell = sellAllOrder(state);
     }
-    if (sell !== null) cooldownUntil = barIndex + COOLDOWN + 1;
+    if (sell !== null) noEntryBefore = barIndex + COOLDOWN + 1;
     return sell === null ? [] : [sell];
   }
 
@@ -206,26 +222,26 @@ function onBatch(state: BarsState, batch: Batch): OrderInput[] {
     close > emaRegime &&
     slopeOk &&
     barIndex >= MIN_BARS &&
-    barIndex >= cooldownUntil &&
-    !awaitingFill;
+    barIndex >= noEntryBefore &&
+    !fillPending;
   if (entrySignal) {
     const order = buyOrder(state, state.cash);
     if (order !== null) {
-      entryRef = close;
+      entryClose = close;
       belowMid = 0;
       crossDown = 0;
-      awaitingFill = true;
+      fillPending = true;
       return [order];
     }
   }
 
   // --- guardrail: one small trade so the run is never tradeless -----------------
-  if (!guardDone && trades === 0 && !awaitingFill && barIndex >= GUARD_DEADLINE) {
+  if (!guardFired && trades === 0 && !fillPending && barIndex >= GUARD_DEADLINE) {
     const order = buyOrder(state, GUARD_NOTIONAL);
     if (order !== null) {
-      entryRef = close;
-      awaitingFill = true;
-      guardDone = true;
+      entryClose = close;
+      fillPending = true;
+      guardFired = true;
       return [order];
     }
   }
