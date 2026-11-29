@@ -1,34 +1,38 @@
 // Iron Rails IV — a long-only cbBTC/USDC trend bot for make.fun's BTC race.
 //
-// Strategy in one paragraph: on a 1-minute market whose noise is ~6.8 bps
-// per bar while a full round trip costs ~26 bps in fees, slippage and pool
-// impact, this bot trades only one kind of move: a fresh EMA crossover
-// confirmed by a rising slow regime. It stays in cash through falls and
-// chop, buys the whole cash balance the moment EMA(8) crosses above
-// EMA(60) — on the cross bar or the next one, with the price above both
-// the mid line and a rising EMA(120) — and exits on a -0.8% stop, a +1.5%
-// take-profit, or the trend turning back down (EMA(8) under EMA(60) for
-// two bars running, or two closes under EMA(60)). Both the entry and the
-// trend exit demand confirmation, so a single flickering bar can neither
-// buy the top of a spike nor sell the bottom of a dip. After any exit it
-// waits 30 minutes before the next entry, so a sideways day costs one
-// trade instead of dozens. A tiny guardrail trade guarantees at least one
-// filled order in a window where no signal ever fires.
+// The market, in one paragraph: one-minute cbBTC bars move about 6.8 bps
+// of noise per bar, while a full round trip costs roughly 26 bps once the
+// fill fee, the modelled slippage and the constant-product price impact
+// are counted. Reacting to minute-level motion therefore pays more in
+// friction than the motion is worth, so this bot trades only one kind of
+// move: a fresh EMA crossover confirmed by a rising slow regime. It sits
+// in cash through falls and chop, buys with its whole cash balance the
+// moment EMA(8) crosses above EMA(60) — on the cross bar or the next
+// one, with the price above both the mid line and a rising EMA(120) —
+// and exits on a -0.8% stop, a +1.5% take-profit, or the trend turning
+// back down (EMA(8) under EMA(60) for two bars running, or two closes
+// under EMA(60)). Entry and trend exit both demand confirmation, so one
+// flickering bar can neither buy the top of a spike nor sell the bottom
+// of a dip. After any exit the bot waits 30 minutes before the next
+// entry, so a sideways day costs one trade instead of dozens. A tiny
+// guardrail trade guarantees at least one filled order in a window
+// where no signal ever fires.
 //
-// Change from Iron Rails II: the regime-slope lag is 20 bars instead of
-// 11. On this instance's dev window (a V-shape: -1.15% first half, +1.32%
-// second half) the 11-bar slope vetoed the cross that caught the sharp
-// +1.4% pop at bar ~930 — the same failure mode as instance 20261123,
-// where the slope filter vetoed exactly at the turning point. A 20-bar
-// lag measures the regime slope over a longer window, so it is less
-// twitchy at turning points while still refusing flat/falling regimes
-// (the no-slope variant, Iron Rails III, lost on all three dev windows
-// tried, so the filter itself stays). Neighbourhood check on this dev
-// window: slope lags 15/18/20 all give +8.48 USDC, 22/25 give +4.29 —
-// the result is not a knife-edge on the lag. Backtest screening (fast
-// approximate replay; final check is `makefun grade-local`): +8.48 USDC
-// net, 0.52% max drawdown, 2 round trips. Buy-and-hold makes +0.15% on
-// the same window.
+// What changed from Iron Rails II: the regime-slope lag is 20 bars
+// instead of 11. On this instance's dev window (a V-shape: -1.15% in
+// the first half, +1.32% in the second) the 11-bar slope vetoed the
+// cross that caught the sharp +1.4% pop at bar ~930 — the same failure
+// mode as instance 20261123, where the slope filter vetoed exactly at
+// the turning point. A 20-bar lag measures the regime slope over a
+// longer window, so it is less twitchy at turning points while still
+// refusing flat or falling regimes. (The no-slope variant, Iron Rails
+// III, lost on all three dev windows tried, so the filter itself
+// stays.) Neighbourhood check on this dev window: slope lags 15/18/20
+// all give +8.48 USDC, 22/25 give +4.29 — the result is not a
+// knife-edge on the lag. Backtest screening (fast approximate replay;
+// the final check is `makefun grade-local`): +8.48 USDC net, 0.52%
+// maximum drawdown, two round trips. Buy-and-hold makes +0.15% on the
+// same window.
 //
 // Deterministic: the bot is a pure function of the bars it is sent. It
 // reads no clock, no environment and no files, and uses no randomness.
@@ -37,7 +41,7 @@ import { runBars, type BarsState, type Batch, type OrderInput } from './vendor/m
 
 const SYMBOL = 'CBBTC';
 
-// --- signal parameters (in bars; one bar is one minute) -------------------
+// --- signal parameters (one bar is one minute) ---------------------------
 const EMA_FAST_N = 8;         // fast leg of the entry cross
 const EMA_MID_N = 60;         // slow leg of the entry cross: the trend line
 const EMA_REGIME_N = 120;     // regime line: price must sit above it, rising
@@ -54,7 +58,7 @@ const TAKE_PROFIT = 0.015;    // take profit: +1.5% from the entry decision clos
 const COOLDOWN = 30;          // bars to wait after an exit before re-entry
 const MAX_SLIPPAGE_BPS = 150; // bound on fill distance from the latest close
 
-// --- guardrail trade (guarantees >= 1 filled order in a signal-less run) ----
+// --- guardrail trade (so the run is never tradeless) ------------------------
 const GUARD_DEADLINE = 1250;        // scored bar by which a trade must have happened
 const GUARD_NOTIONAL = 5_000_000n;  // 5 USDC
 const MIN_NOTIONAL = 1_000_000n;    // the market's 1 USDC minimum buy
